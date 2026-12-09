@@ -481,8 +481,14 @@ impl BlobAkisi {
 impl Drop for BlobAkisi {
     fn drop(&mut self) {
         drop(self.girdi.take());
-        let _ = self.cocuk.kill();
-        let _ = self.cocuk.wait();
+        if let Err(error) = self.cocuk.kill() {
+            if !matches!(self.cocuk.try_wait(), Ok(Some(_))) {
+                eprintln!("cat-file sonlandırılamadı: {error}");
+            }
+        }
+        if let Err(error) = self.cocuk.wait() {
+            eprintln!("cat-file çıkışı doğrulanamadı: {error}");
+        }
     }
 }
 
@@ -683,7 +689,8 @@ fn safe_path(path: &Path) -> bool {
             .next()
             .unwrap_or("")
             .trim_end_matches(['.', ' ']);
-        let upper = stem.to_uppercase();
+        // Aygıt adı Windows protokolünde ASCII; üst simge rakamlar değişmez.
+        let upper = stem.to_ascii_uppercase();
         !matches!(
             upper.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
