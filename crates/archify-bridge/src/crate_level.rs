@@ -58,7 +58,25 @@ fn trim(s: CrateSummary) -> (CrateSummary, usize) {
 
 /// `None` when the graph has no crates.
 pub fn diagram(graph: &CodeGraph, title: &str, locale: &str) -> Option<ArchitectureDiagram> {
-    let (s, total) = trim(summarize(graph)?);
+    project(trim(summarize(graph)?), title, locale)
+}
+
+/// Complete Cargo projection for repository snapshots; normal rendering stays capped.
+pub fn diagram_snapshot(
+    graph: &CodeGraph,
+    title: &str,
+    locale: &str,
+) -> Option<ArchitectureDiagram> {
+    let summary = summarize(graph)?;
+    let total = summary.boxes.len();
+    project((summary, total), title, locale)
+}
+
+fn project(
+    (s, total): (CrateSummary, usize),
+    title: &str,
+    locale: &str,
+) -> Option<ArchitectureDiagram> {
     let mut group_ix: BTreeMap<&str, usize> = BTreeMap::new();
     // Locals first so a workspace gets the lower index; externals follow by name.
     for b in s.boxes.iter().filter(|b| !b.external) {
@@ -252,6 +270,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn snapshot_crate_projection_is_uncapped() {
+        let mut g = CodeGraph::new();
+        for i in 0..52 {
+            let dir = format!("/w/r/c{i:02}");
+            let manifest = format!("{dir}/Cargo.toml");
+            add(&mut g, &manifest, "Cargo.toml", NodeKind::File);
+            g.imports.insert(
+                format!("file:{manifest}"),
+                Manifest::parse(&format!(
+                    "[package]
+name=\"c{i:02}\"
+version=\"0.1.0\"
+"
+                ))
+                .unwrap()
+                .to_specs(),
+            );
+            add(
+                &mut g,
+                &format!("{dir}/src/lib.rs"),
+                "lib.rs",
+                NodeKind::File,
+            );
+        }
+        assert_eq!(diagram(&g, "t", "en").unwrap().components.len(), MAX_CRATES);
+        assert_eq!(
+            diagram_snapshot(&g, "t", "en").unwrap().components.len(),
+            52
+        );
     }
 
     #[test]

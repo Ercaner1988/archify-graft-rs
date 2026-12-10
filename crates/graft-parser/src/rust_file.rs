@@ -36,9 +36,15 @@ pub fn manifest(graph: &mut CodeGraph, path: &str, file_id: &str, content: &str)
     }
 }
 
-pub fn extract(graph: &mut CodeGraph, path: &str, file_id: &str, content: &str) {
+pub fn extract(
+    graph: &mut CodeGraph,
+    path: &str,
+    classification_path: &str,
+    file_id: &str,
+    content: &str,
+) {
     let masked = mask(content);
-    let test_file = is_test_file(path);
+    let test_file = is_test_file(classification_path);
     let scanned = scan(content, &masked, test_file);
     graph.facts.insert(
         file_id.to_string(),

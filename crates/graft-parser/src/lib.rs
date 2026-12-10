@@ -66,7 +66,17 @@ impl CodeExtractor {
                 let bytes = DirectReader::read_file(path).ok()?;
                 let path_str = path.to_string_lossy().to_string();
                 let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-                let graph = AstExtractor::extract_content(&path_str, &file_name, &bytes);
+                let classification_path = path
+                    .strip_prefix(&root_path)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace(char::from(92), "/");
+                let graph = AstExtractor::extract_content_with_classification_path(
+                    &path_str,
+                    &classification_path,
+                    &file_name,
+                    &bytes,
+                );
                 Some((graph, path_str, HashIndex::hash_bytes(&bytes)))
             })
             .collect();
@@ -78,6 +88,47 @@ impl CodeExtractor {
             hashes.update(path_str, hash);
         }
 
+        Self::resolve_inter_symbol_calls(&mut master);
+        master.rebuild_index();
+        Ok((master, hashes))
+    }
+
+    /// Indexes a materialized Git snapshot while keeping model paths independent of its
+    /// temporary disk location. Hash keys and graph paths use `snapshot/<repo-relative>`.
+    pub fn index_snapshot_with_hashes<P: AsRef<Path>>(
+        root: P,
+    ) -> anyhow::Result<(CodeGraph, HashIndex)> {
+        let root_path = std::fs::canonicalize(root.as_ref())?;
+        let mut file_paths = Vec::new();
+        Self::collect_files(&root_path, &mut file_paths)?;
+
+        let extracted: anyhow::Result<Vec<(CodeGraph, String, u64)>> = file_paths
+            .par_iter()
+            .map(|path| {
+                let bytes = DirectReader::read_file(path)?;
+                let relative = path.strip_prefix(&root_path)?;
+                let logical_path = format!(
+                    "snapshot/{}",
+                    relative.to_string_lossy().replace(char::from(92), "/")
+                );
+                let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+                let graph = AstExtractor::extract_content_with_classification_path(
+                    &logical_path,
+                    &logical_path,
+                    &file_name,
+                    &bytes,
+                );
+                Ok((graph, logical_path, HashIndex::hash_bytes(&bytes)))
+            })
+            .collect();
+        let extracted = extracted?;
+
+        let mut master = CodeGraph::new();
+        let mut hashes = HashIndex::new();
+        for (sub, path, hash) in extracted {
+            master.absorb(sub);
+            hashes.update(path, hash);
+        }
         Self::resolve_inter_symbol_calls(&mut master);
         master.rebuild_index();
         Ok((master, hashes))
@@ -121,7 +172,17 @@ impl CodeExtractor {
                 hash_index.update(path_str.clone(), content_hash);
                 graph.forget_file(&path_str);
                 let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-                graph.absorb(AstExtractor::extract_content(&path_str, &file_name, &bytes));
+                let classification_path = path
+                    .strip_prefix(&root_path)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace(char::from(92), "/");
+                graph.absorb(AstExtractor::extract_content_with_classification_path(
+                    &path_str,
+                    &classification_path,
+                    &file_name,
+                    &bytes,
+                ));
             }
         }
 
@@ -400,6 +461,46 @@ mod tests {
             .iter()
             .any(|e| e.relation == EdgeRelation::Imports && e.target.ends_with("lib.rs")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn snapshot_index_uses_stable_model_paths_and_repo_relative_test_classification() {
+        let dir = std::env::temp_dir()
+            .join(format!("graft-snapshot-{}", std::process::id()))
+            .join("tests")
+            .join("working-tree");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn production() {}
+#[test] fn checks() {}
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]
+name = \"sample\"
+version=\"0.1.0\"
+",
+        )
+        .unwrap();
+
+        let (graph, hashes) = CodeExtractor::index_snapshot_with_hashes(&dir).unwrap();
+        assert!(hashes.hashes.contains_key("snapshot/src/lib.rs"));
+        assert!(hashes.hashes.contains_key("snapshot/Cargo.toml"));
+        let crate_node = graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Crate && n.name == "sample")
+            .unwrap();
+        assert_eq!(crate_node.path, "snapshot/Cargo.toml");
+        let production = graph.nodes.iter().find(|n| n.name == "production").unwrap();
+        assert_eq!(production.path, "snapshot/src/lib.rs");
+        assert_eq!(production.kind, NodeKind::Function);
+        let check = graph.nodes.iter().find(|n| n.name == "checks").unwrap();
+        assert_eq!(check.kind, NodeKind::Test);
+        std::fs::remove_dir_all(dir.ancestors().nth(2).unwrap()).ok();
     }
 
     #[test]

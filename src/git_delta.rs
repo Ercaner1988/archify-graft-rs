@@ -250,7 +250,7 @@ fn compute_common(repo: &Path, base_rev: &str, head_rev: &str) -> anyhow::Result
     let head_tree = tree_of(repo, head_rev)?;
     let before = snapshot(repo, base_rev, "base")?;
     let after = snapshot(repo, head_rev, "head")?;
-    let mut diagram = archify_delta::DeltaEngine::compute_graph_delta(
+    let mut diagram = archify_delta::DeltaEngine::compute_snapshot_delta(
         &before.graph,
         &after.graph,
         "Git delta",
@@ -364,14 +364,17 @@ fn git(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
         "git command failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
-    Ok(String::from_utf8(out.stdout)?.trim().to_string())
+    let text = String::from_utf8(out.stdout)?;
+    let satir = text.strip_suffix(char::from(10)).unwrap_or(&text);
+    #[cfg(windows)]
+    let satir = satir.strip_suffix(char::from(13)).unwrap_or(satir);
+    Ok(satir.to_owned())
 }
-fn run_git(repo: &Path, args: &[&str]) -> anyhow::Result<Output> {
+fn git_command(repo: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .arg("-C")
         .arg(repo)
-        .args(args)
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -386,8 +389,61 @@ fn run_git(repo: &Path, args: &[&str]) -> anyhow::Result<Output> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    command
+}
+fn run_git(repo: &Path, args: &[&str]) -> anyhow::Result<Output> {
+    let mut command = git_command(repo);
+    command.args(args);
     Ok(command.output()?)
 }
+/// Read no more than the budget plus one distinguishing byte. Git diagnostics
+/// stream to stderr; no second pipe can block the listing reader.
+fn ls_tree_bounded(repo: &Path, commit: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
+    let mut child = git_command(repo)
+        .args(["ls-tree", "-rtz", "--full-tree", commit])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut buf = Vec::new();
+    let read = (|| -> std::io::Result<()> {
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("ls-tree stdout unavailable"))?;
+        stdout.by_ref().take(limit as u64).read_to_end(&mut buf)?;
+        if buf.len() == limit && stdout.read(&mut [0])? != 0 {
+            return Err(std::io::Error::other("tree listing exceeds byte budget"));
+        }
+        Ok(())
+    })();
+    if read.is_err() {
+        if let Err(error) = child.kill() {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                eprintln!("ls-tree sonlandırılamadı: {error}");
+            }
+        }
+    }
+    let status = child.wait()?;
+    read?;
+    anyhow::ensure!(status.success(), "git ls-tree failed: {status}");
+    Ok(buf)
+}
+
+/// Create the private snapshot root. On Unix the directory is created with mode
+/// 0700 so a foreign snapshot is never world/sibling readable.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
+}
+
 struct BlobAkisi {
     cocuk: std::process::Child,
     girdi: Option<std::process::ChildStdin>,
@@ -496,18 +552,15 @@ fn snapshot(repo: &Path, commit: &str, label: &str) -> anyhow::Result<Snapshot> 
     let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
     let root =
         std::env::temp_dir().join(format!("archify-delta-{}-{label}-{id}", std::process::id()));
-    fs::create_dir(&root)?;
+    create_private_dir(&root)?;
     let guard = TempDir(root.clone());
-    let listing = run_git(repo, &["ls-tree", "-rz", "--full-tree", commit])?;
-    anyhow::ensure!(listing.status.success(), "git ls-tree failed");
-    anyhow::ensure!(
-        listing.stdout.len() <= MAX_TREE_LISTING_BYTES,
-        "tree listing exceeds byte budget"
-    );
+    let listing = ls_tree_bounded(repo, commit, MAX_TREE_LISTING_BYTES)?;
     let mut records = Vec::new();
     let mut excluded = 0;
-    let mut board_unusable = false;
-    for entry in listing.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+    let mut hedefler_regular = false;
+    let mut hedefler_unusable = false;
+    let mut legacy_unusable = false;
+    for entry in listing.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
             anyhow::bail!("malformed ls-tree entry");
         };
@@ -523,12 +576,27 @@ fn snapshot(repo: &Path, commit: &str, label: &str) -> anyhow::Result<Snapshot> 
         };
         let rel = Path::new(path_text);
         let regular_blob = kind == "blob" && (mode == "100644" || mode == "100755");
-        if !regular_blob {
-            // A board path present in the tree but as a symlink or gitlink is
-            // unusable, not absent: mark it so it fails closed instead of "yok".
-            if board_path(rel) {
-                board_unusable = true;
+        if board_path(rel) {
+            let is_hedefler = matches!(
+                rel.file_name().and_then(|s| s.to_str()),
+                Some("hedefler.json")
+            );
+            if is_hedefler {
+                if regular_blob {
+                    hedefler_regular = true;
+                } else {
+                    hedefler_unusable = true;
+                }
+            } else if !regular_blob {
+                legacy_unusable = true;
             }
+        }
+        // Trees are listed to detect a directory at a reserved board path;
+        // ordinary directory entries were never part of the exclusion count.
+        if kind == "tree" {
+            continue;
+        }
+        if !regular_blob {
             excluded += 1;
             continue;
         }
@@ -574,44 +642,7 @@ fn snapshot(repo: &Path, commit: &str, label: &str) -> anyhow::Result<Snapshot> 
         }
     }
     blobs.bitir()?;
-    let (mut graph, _) = CodeExtractor::index_directory_with_hashes(&root)?;
-    let root_label = root
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("snapshot");
-    let mut ids = BTreeMap::new();
-    for node in &mut graph.nodes {
-        let relative = Path::new(&node.path)
-            .strip_prefix(&root)
-            .unwrap_or(Path::new(&node.path));
-        node.path = relative
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        let stable_id = node
-            .id
-            .replace(root.to_string_lossy().as_ref(), "snapshot")
-            .replace(root_label, "snapshot");
-        ids.insert(node.id.clone(), stable_id.clone());
-        node.id = stable_id;
-    }
-    for edge in &mut graph.edges {
-        if let Some(id) = ids.get(&edge.source) {
-            edge.source = id.clone();
-        }
-        if let Some(id) = ids.get(&edge.target) {
-            edge.target = id.clone();
-        }
-    }
-    graph.imports = std::mem::take(&mut graph.imports)
-        .into_iter()
-        .map(|(key, value)| (ids.get(&key).cloned().unwrap_or(key), value))
-        .collect();
-    graph.facts = std::mem::take(&mut graph.facts)
-        .into_iter()
-        .map(|(key, value)| (ids.get(&key).cloned().unwrap_or(key), value))
-        .collect();
+    let (mut graph, _) = CodeExtractor::index_snapshot_with_hashes(&root)?;
     graph
         .nodes
         .sort_by(|a, b| (&a.path, &a.name, &a.id).cmp(&(&b.path, &b.name, &b.id)));
@@ -623,10 +654,12 @@ fn snapshot(repo: &Path, commit: &str, label: &str) -> anyhow::Result<Snapshot> 
         ))
     });
     graph.rebuild_index();
-    let (goals, mut goal_status) = read_goals(&root);
-    if board_unusable && goal_status == "yok" {
-        goal_status = "okunamadi".to_string();
-    }
+    // An unusable primary never falls through to the legacy board.
+    let (goals, goal_status) = if hedefler_unusable || (!hedefler_regular && legacy_unusable) {
+        (None, "okunamadi".to_owned())
+    } else {
+        read_goals(&root)
+    };
     drop(guard);
     Ok(Snapshot {
         graph,
@@ -858,6 +891,8 @@ mod tests {
                 "user.name=Delta Test",
                 "-c",
                 "user.email=delta@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
                 "commit",
                 "--quiet",
                 "--allow-empty",
@@ -1077,6 +1112,8 @@ mod tests {
                 "user.name=Delta Test",
                 "-c",
                 "user.email=delta@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
                 "commit",
                 "--quiet",
                 "--allow-empty",
@@ -1093,6 +1130,186 @@ mod tests {
         assert!(!delta.hedefler.durum.contains("head:yok"));
         // The evidence packet fails closed on the same repo.
         assert!(yenilik(&repo, &base, &head).is_err());
+    }
+
+    #[test]
+    fn board_primary_wrong_blocks_legacy_valid_primary_ignores_legacy() {
+        // (A) primary hedefler.json is a gitlink; legacy feature-list.json exists
+        // as a regular file. A wrong primary must fail closed, not fall back.
+        let repo = unique("boardA");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::create_dir_all(repo.join(".harness")).unwrap();
+        let _ga = Repo(repo.clone());
+        run(&repo, &["init", "--quiet"]);
+        fs::write(
+            repo.join("src/a.rs"),
+            "pub fn alpha() {}
+",
+        )
+        .unwrap();
+        fs::write(repo.join(".harness/feature-list.json"), "[]").unwrap();
+        commit(&repo);
+        let base = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        fs::write(
+            repo.join("src/b.rs"),
+            "pub fn beta() {}
+",
+        )
+        .unwrap();
+        run(&repo, &["add", "src/b.rs"]);
+        let cache = format!("160000,{},.harness/hedefler.json", base);
+        run(&repo, &["update-index", "--add", "--cacheinfo", &cache]);
+        run(
+            &repo,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "a",
+            ],
+        );
+        let head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let d = compare(&repo, &base, &head).unwrap();
+        assert!(
+            d.hedefler.durum.contains("head:okunamadi"),
+            "{}",
+            d.hedefler.durum
+        );
+        assert!(yenilik(&repo, &base, &head).is_err());
+
+        // (B) primary valid, legacy feature-list.json is a gitlink: the valid
+        // primary wins and the unusable legacy must not block.
+        let repo2 = unique("boardB");
+        fs::create_dir_all(repo2.join("src")).unwrap();
+        fs::create_dir_all(repo2.join(".harness")).unwrap();
+        let _gb = Repo(repo2.clone());
+        run(&repo2, &["init", "--quiet"]);
+        fs::write(
+            repo2.join("src/a.rs"),
+            "pub fn alpha() {}
+",
+        )
+        .unwrap();
+        fs::write(
+            repo2.join(".harness/hedefler.json"),
+            r#"{"schema":"archify-hedef/1","features":[]}"#,
+        )
+        .unwrap();
+        commit(&repo2);
+        let base2 = git(&repo2, &["rev-parse", "HEAD"]).unwrap();
+        fs::write(
+            repo2.join("src/b.rs"),
+            "pub fn beta() {}
+",
+        )
+        .unwrap();
+        run(&repo2, &["add", "src/b.rs"]);
+        let cache2 = format!("160000,{},.harness/feature-list.json", base2);
+        run(&repo2, &["update-index", "--add", "--cacheinfo", &cache2]);
+        run(
+            &repo2,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "b",
+            ],
+        );
+        let head2 = git(&repo2, &["rev-parse", "HEAD"]).unwrap();
+        let d2 = compare(&repo2, &base2, &head2).unwrap();
+        assert!(
+            !d2.hedefler.durum.contains("okunamadi"),
+            "{}",
+            d2.hedefler.durum
+        );
+        assert!(yenilik(&repo2, &base2, &head2).is_ok());
+    }
+
+    #[test]
+    fn snapshot_keeps_snapshot_prefix_and_repo_relative_sources() {
+        let repo = unique("norm");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let _g = Repo(repo.clone());
+        run(&repo, &["init", "--quiet"]);
+        fs::write(
+            repo.join("src/a.rs"),
+            "pub fn alpha() {}
+",
+        )
+        .unwrap();
+        commit(&repo);
+        let oid = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let snap = snapshot(&repo, &oid, "t").unwrap();
+        assert!(
+            snap.sources.iter().any(|p| p == "src/a.rs"),
+            "{:?}",
+            snap.sources
+        );
+        assert!(snap.sources.iter().all(|p| !p.starts_with("snapshot/")));
+        assert!(!snap.graph.nodes.is_empty());
+        assert!(snap
+            .graph
+            .nodes
+            .iter()
+            .all(|n| n.path.starts_with("snapshot/")));
+    }
+
+    #[test]
+    fn verify_repo_root_accepts_paths_with_spaces() {
+        let repo = unique("with space");
+        fs::create_dir(&repo).unwrap();
+        let _g = Repo(repo.clone());
+        run(&repo, &["init", "--quiet"]);
+        // The toplevel (with a space) must match the selected path exactly.
+        assert!(verify_repo_root(&repo).is_ok());
+        let top = git(&repo, &["rev-parse", "--show-toplevel"]).unwrap();
+        assert_eq!(
+            fs::canonicalize(&top).unwrap(),
+            fs::canonicalize(&repo).unwrap()
+        );
+    }
+
+    #[test]
+    fn board_directory_is_unreadable_and_tree_listing_is_bounded() {
+        let repo = unique("board-dir");
+        let pano = repo.join(".harness/hedefler.json");
+        fs::create_dir_all(&pano).unwrap();
+        let _guard = Repo(repo.clone());
+        run(&repo, &["init", "--quiet"]);
+        fs::write(pano.join(".keep"), "").unwrap();
+        commit(&repo);
+        let head = resolve_revision(&repo, "HEAD").unwrap();
+        assert_eq!(
+            snapshot(&repo, &head, "t").unwrap().goal_status,
+            "okunamadi"
+        );
+        let error = ls_tree_bounded(&repo, &head, 8).unwrap_err();
+        assert!(error.to_string().contains("byte budget"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_created_with_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unique("perm");
+        create_private_dir(&dir).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

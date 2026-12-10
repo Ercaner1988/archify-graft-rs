@@ -120,6 +120,18 @@ pub fn summarize(graph: &CodeGraph) -> ModuleSummary {
 /// `scope`: `(directory, crate name)` restricts the summary to one crate; its folders and
 /// files become the modules and the crate is the only region.
 pub fn summarize_in(graph: &CodeGraph, scope: Option<(&str, &str)>) -> ModuleSummary {
+    summarize_with_path_mode(graph, scope, false)
+}
+
+pub fn summarize_snapshot(graph: &CodeGraph) -> ModuleSummary {
+    summarize_with_path_mode(graph, None, true)
+}
+
+fn summarize_with_path_mode(
+    graph: &CodeGraph,
+    scope: Option<(&str, &str)>,
+    snapshot_paths: bool,
+) -> ModuleSummary {
     let in_scope = |p: &str| match scope {
         Some((dir, _)) => p
             .replace('\\', "/")
@@ -144,6 +156,14 @@ pub fn summarize_in(graph: &CodeGraph, scope: Option<(&str, &str)>) -> ModuleSum
         .collect();
     let (prefix, root) = match scope {
         Some((dir, name)) => (split(dir).len(), name),
+        None if snapshot_paths
+            && file_parts
+                .iter()
+                .all(|parts| parts.first() == Some(&"snapshot")) =>
+        {
+            // Git snapshot paths carry a transport-only prefix, not a repository directory.
+            (1, "root")
+        }
         None => {
             let prefix = common_prefix_len(&file_parts);
             let root = match file_parts.first() {
@@ -316,6 +336,27 @@ mod tests {
             (s.modules["core/db"].files, s.modules["core/db"].symbols),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn snapshot_prefix_does_not_make_module_ids_depend_on_the_file_set() {
+        let graph = |paths: &[&str]| {
+            let mut g = CodeGraph::new();
+            for (i, path) in paths.iter().enumerate() {
+                g.add_node(node(&format!("f{i}"), path, NodeKind::File));
+            }
+            g
+        };
+        let before_graph = graph(&["snapshot/crates/core/src/db.rs"]);
+        let after_graph = graph(&["snapshot/crates/core/src/db.rs", "snapshot/README.rs"]);
+        let before = summarize_snapshot(&before_graph);
+        let after = summarize_snapshot(&after_graph);
+        let normal = summarize(&graph(&["snapshot/src/main.rs"]));
+        let snapshot = summarize_snapshot(&graph(&["snapshot/src/main.rs"]));
+        assert!(before.modules.contains_key("core/db"));
+        assert!(after.modules.contains_key("core/db"));
+        assert!(normal.modules.contains_key("snapshot/main"));
+        assert!(snapshot.modules.contains_key("root/main"));
     }
 
     #[test]
