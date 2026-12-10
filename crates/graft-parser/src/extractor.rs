@@ -31,6 +31,15 @@ pub(crate) fn contains(source: &str, target: &str) -> EdgeV1 {
 
 impl AstExtractor {
     pub fn extract_content(path_str: &str, file_name: &str, bytes: &[u8]) -> CodeGraph {
+        Self::extract_content_with_classification_path(path_str, path_str, file_name, bytes)
+    }
+
+    pub(crate) fn extract_content_with_classification_path(
+        path_str: &str,
+        classification_path: &str,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> CodeGraph {
         let content = String::from_utf8_lossy(bytes);
         let ext = Path::new(file_name).extension().and_then(|e| e.to_str());
         let mut graph = CodeGraph::new();
@@ -42,7 +51,13 @@ impl AstExtractor {
             return graph;
         }
         if ext == Some("rs") {
-            rust_file::extract(&mut graph, path_str, &file_id, &content);
+            rust_file::extract(
+                &mut graph,
+                path_str,
+                classification_path,
+                &file_id,
+                &content,
+            );
             return graph;
         }
         if crate::ecosystem::extract_ecosystem(&mut graph, path_str, file_name, &content) {

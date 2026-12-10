@@ -23,7 +23,20 @@ pub struct Laid {
 }
 
 pub fn layout(summary: &ModuleSummary, locale: &str) -> Laid {
-    // Rank by how connected a module is; the busiest ones survive the cut.
+    layout_with_limits(summary, locale, Some(MAX_COMPONENTS), Some(MAX_CONNECTIONS))
+}
+
+pub fn layout_snapshot(summary: &ModuleSummary, locale: &str) -> Laid {
+    layout_with_limits(summary, locale, None, None)
+}
+
+fn layout_with_limits(
+    summary: &ModuleSummary,
+    locale: &str,
+    component_limit: Option<usize>,
+    connection_limit: Option<usize>,
+) -> Laid {
+    // Rank by how connected a module is; the busiest ones survive the normal view's cut.
     let mut degree: HashMap<&str, u32> = HashMap::new();
     for d in &summary.dependencies {
         *degree.entry(d.from.as_str()).or_default() += d.count;
@@ -38,7 +51,9 @@ pub fn layout(summary: &ModuleSummary, locale: &str) -> Laid {
         })
         .collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    ranked.truncate(MAX_COMPONENTS);
+    if let Some(limit) = component_limit {
+        ranked.truncate(limit);
+    }
     // Stable order for the placement: by key.
     let mut kept: Vec<&str> = ranked.iter().map(|&(k, _)| k).collect();
     kept.sort_unstable();
@@ -55,12 +70,14 @@ pub fn layout(summary: &ModuleSummary, locale: &str) -> Laid {
         .iter()
         .map(|k| group_names[summary.modules[*k].region.as_str()])
         .collect();
-    let kept_deps: Vec<_> = summary
+    let mut kept_deps: Vec<_> = summary
         .dependencies
         .iter()
         .filter(|d| index.contains_key(d.from.as_str()) && index.contains_key(d.to.as_str()))
-        .take(MAX_CONNECTIONS)
         .collect();
+    if let Some(limit) = connection_limit {
+        kept_deps.truncate(limit);
+    }
     let edges: Vec<Edge> = kept_deps
         .iter()
         .map(|d| Edge {
@@ -186,12 +203,35 @@ mod tests {
     }
 
     #[test]
-    fn caps_the_component_count_and_reports_how_many_were_cut() {
+    fn normal_layout_caps_components_and_connections() {
         let l = layout(&summary(30, 30), "en");
-        assert_eq!(
-            (l.shown, l.total, l.components.len()),
-            (MAX_COMPONENTS, 60, MAX_COMPONENTS)
-        );
+        assert_eq!((l.shown, l.total, l.components.len()), (36, 60, 36));
+        let mut s = summary(18, 18);
+        for i in 0..70 {
+            s.dependencies.push(Dependency {
+                from: format!("a/m{}", i % 18),
+                to: format!("b/m{}", (i / 18) % 18),
+                count: 1,
+                dominant: EdgeRelation::Imports,
+            });
+        }
+        assert_eq!(layout(&s, "en").connections.len(), MAX_CONNECTIONS);
+    }
+
+    #[test]
+    fn snapshot_layout_keeps_all_modules_and_connections() {
+        let mut s = summary(20, 20);
+        for i in 0..70 {
+            s.dependencies.push(Dependency {
+                from: format!("a/m{}", i % 20),
+                to: format!("b/m{}", (i + 1) % 20),
+                count: 1,
+                dominant: EdgeRelation::Imports,
+            });
+        }
+        let l = layout_snapshot(&s, "en");
+        assert_eq!((l.shown, l.total, l.components.len()), (40, 40, 40));
+        assert_eq!(l.connections.len(), s.dependencies.len());
     }
 
     #[test]

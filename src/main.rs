@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+mod git_delta;
+
 /// `graft/.graph/wiring.bin` başlığı — pasli-beyin'in `kopru.rs::graft_koprusu`
 /// köprüsünün okuduğu KÜÇÜK, sürümlü sözleşme (`graft_model::WiringMeta`, elle
 /// belirtilmiş varint düzeni; bincode `standard()` ile bayt bayt aynı). JSON değil: alan
@@ -178,6 +180,30 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Compare two committed repository snapshots as machine-readable JSON
+    Delta {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Publish a deterministic evidence packet (`archify-yenilik/1`) between two
+    /// ancestor commits: full 40/64 canonical OIDs, base an ancestor of head, no
+    /// diagram, and a corrupt goal board fails closed
+    Yenilik {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the Model Context Protocol (MCP) JSON-RPC stdio server for AI agents
     Mcp,
     /// Launch the interactive pure-Rust desktop Archify studio window
@@ -331,6 +357,26 @@ async fn main() -> anyhow::Result<()> {
                 println!("  {:2}. [{:.4}] {}", idx + 1, score, id);
             }
         }
+        Commands::Delta {
+            repo,
+            base,
+            head,
+            json: true,
+        } => {
+            let output = git_delta::compare(Path::new(&repo), &base, &head)?;
+            println!("{}", serde_json::to_string(&output)?);
+        }
+        Commands::Delta { json: false, .. } => anyhow::bail!("--json is required"),
+        Commands::Yenilik {
+            repo,
+            base,
+            head,
+            json: true,
+        } => {
+            let output = git_delta::yenilik(Path::new(&repo), &base, &head)?;
+            println!("{}", serde_json::to_string(&output)?);
+        }
+        Commands::Yenilik { json: false, .. } => anyhow::bail!("--json is required"),
         Commands::Hedef { path, ozet, json } => {
             match archify_hedef::Tahta::oku(&path) {
                 Ok(t) => {
