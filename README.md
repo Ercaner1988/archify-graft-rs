@@ -90,6 +90,18 @@ Tanınmayan durum sözcüğü, bilinmeyen şema etiketi ya da durumsuz satır **
 
 </details>
 
+<details>
+<summary><strong>1.5 Sürüm Kanıtı: <code>delta</code> ve <code>yenilik</code></strong></summary>
+
+İki commit arasındaki mimari değişikliği, çalışma ağacına dokunmadan doğrudan Git nesnelerinden ölçer ve tek satırlık JSON olarak basar (`--json` zorunlu).
+
+- **`delta`** (`archify-delta/1`): Herhangi iki revizyonu (dal, etiket, kısa kimlik) karşılaştırır; eklenen/silinen/değişen bileşen ve bağlantı sayılarının yanında delta diyagramını da verir.
+- **`yenilik`** (`archify-yenilik/1`): Yayın notu için kanıt paketi. Revizyonlar tam ve küçük harfli 40/64 karakterlik commit kimliği olmalı, `base` `head`'den farklı ve onun atası olmalıdır; diyagram eklenmez. Aynı girdi her zaman aynı paketi üretir.
+- **Hedef farkı:** İki uçtaki `.harness/hedefler.json` (ya da eski `feature-list.json`) karşılaştırılır. Tahta hiç yoksa fark "yapılamadı" diye boş döner; tahta var ama bozuk ya da tanınmıyorsa `yenilik` paket üretmeden hata verir.
+- **Güvenlik ve sınırlar:** `.env`, `auth.json`, `APIler.md` ve adında `token`/`oauth` geçen yollar hiçbir blob okunmadan dışlanır, sayısı `*_dislanan` alanında bildirilir. Sınırlar: 20 000 dosya, blob başına 8 MiB, toplam 128 MiB, ağaç listesi 64 MiB. `--repo` deponun kök dizini olmalıdır.
+
+</details>
+
 ---
 
 ## Mimari
@@ -245,6 +257,8 @@ Son ölçüm (2026-11-03): **58 sınama ikilisi, 254 geçti, 0 başarısız**; `
 | `check` | `archify-graft-cli check` | İndeks kodun gerisinde kaldıysa kırmızı döner (CI için) |
 | `watch` | `archify-graft-cli watch .` | Değişiklikleri izler, artımlı yeniden indeksler |
 | `hedef` | `archify-graft-cli hedef . --ozet` | Deponun amaç tahtası: yalnız sayımlar |
+| `delta` | `archify-graft-cli delta --repo . --base HEAD~5 --head HEAD --json` | İki revizyon arasındaki mimari farkı JSON olarak verir |
+| `yenilik` | `archify-graft-cli yenilik --repo . --base <40 haneli commit> --head <40 haneli commit> --json` | Yayın notu için deterministik kanıt paketi (`archify-yenilik/1`) |
 | `gui` | `archify-graft-cli gui` | `--features gui` ile derlenmişse interaktif stüdyo |
 | `mcp` | `archify-graft-cli mcp` | Ajanlar için MCP sunucusu (stdio) |
 
@@ -299,6 +313,7 @@ archify-graft-cli hedef . --ozet
 ## Yenilikler
 
 - **Amaç katmanı (`archify-hedef/1`):** Ortak şema ile depo tahtaları makine okunur hâle geldi; eski `feature-list.json` varsa çevirici devreye girer ve çıktı bunu işaretler.
+- **Sürüm kanıtı (`delta`, `yenilik`):** İki commit arasındaki mimari ve hedef farkı Git nesnelerinden okunup JSON kanıt paketi olarak basılır; gizli dosya adları okunmadan dışlanır.
 - **`hedef` komutu ve `graft_hedef` MCP aracı:** Tahta hem CLI'dan (`--ozet` / `--json`) hem ajan üzerinden okunur.
 - **Belge hizalaması:** README derme sayıları 25 çalışma alanı paketiyle eşitlendi; `powershell` çitleri `bash` oldu.
 - Ayrıntılı sürüm geçmişi: bu depoda `CHANGELOG.md` henüz yok; sürüm notları commit iletilerinde tutulur. Amaç tahtasının güncel hâli `hedef . --ozet` ile okunur.
@@ -314,4 +329,4 @@ archify-graft-cli hedef . --ozet
 - **[Kalite Kapısı Yapılandırması](kapi.toml)**: `kapi` boyutları ve eşikleri.
 - **[Lisans](LICENSE)**: MIT.
 
-<!-- kapi-belge:kaynak=2fa9ec8267879d09 -->
+<!-- kapi-belge:kaynak=b5c392c6ae70e1ce -->

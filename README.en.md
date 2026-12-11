@@ -1,4 +1,4 @@
-<!-- synced-from: README.md sha256:89744ace434222709035f8ca5fefded916447ecc9b779282fa61bdeeea609be2 -->
+<!-- synced-from: README.md sha256:99068dc75f9cf66cf136c32f3460cb53a64b3122b4c6b1f27b023513b337cb68 -->
 
 # archify-graft-rs — Reference & Operations Manual (CHM Guide)
 
@@ -89,6 +89,18 @@ Turns a repository's own claim into machine-readable form. Source precedence:
 3. If neither exists, the board comes back empty; no goal is invented.
 
 An unrecognized status word, an unknown schema tag, or a row without a status is reported as **okunamadı** (unreadable) and never rounded up to green. `--ozet` prints counts only, `--json` prints the full record.
+
+</details>
+
+<details>
+<summary><strong>1.5 Release evidence: <code>delta</code> and <code>yenilik</code></strong></summary>
+
+Measures the architectural change between two commits straight from Git objects, without touching the working tree, and prints it as one line of JSON (`--json` is required).
+
+- **`delta`** (`archify-delta/1`): compares any two revisions (branch, tag, short id); besides counts of added/removed/changed components and connections it includes the delta diagram.
+- **`yenilik`** (`archify-yenilik/1`): an evidence packet for release notes. Revisions must be full, lowercase 40/64-character commit ids, and `base` must differ from `head` and be its ancestor; no diagram is included. The same input always produces the same packet.
+- **Goal diff:** the `.harness/hedefler.json` (or legacy `feature-list.json`) at both ends is compared. If there is no board at all, the diff comes back empty as "not performed"; if a board is present but corrupt or unrecognized, `yenilik` fails without producing a packet.
+- **Safety and limits:** `.env`, `auth.json`, `APIler.md` and paths containing `token`/`oauth` are excluded before any blob is read, and their count is reported in the `*_dislanan` fields. Limits: 20,000 files, 8 MiB per blob, 128 MiB in total, 64 MiB tree listing. `--repo` must be the repository's top-level directory.
 
 </details>
 
@@ -247,6 +259,8 @@ Last measurement (2026-11-03): **58 test binaries, 254 passed, 0 failed**; `fmt`
 | `check` | `archify-graft-cli check` | Fails if the index is stale relative to the code (CI) |
 | `watch` | `archify-graft-cli watch .` | Watches changes and re-indexes incrementally |
 | `hedef` | `archify-graft-cli hedef . --ozet` | The repository's aim board: counts only |
+| `delta` | `archify-graft-cli delta --repo . --base HEAD~5 --head HEAD --json` | The architectural difference between two revisions, as JSON |
+| `yenilik` | `archify-graft-cli yenilik --repo . --base <40-char commit> --head <40-char commit> --json` | Deterministic evidence packet for release notes (`archify-yenilik/1`) |
 | `gui` | `archify-graft-cli gui` | Interactive studio, if built with `--features gui` |
 | `mcp` | `archify-graft-cli mcp` | MCP server for agents (stdio) |
 
@@ -301,6 +315,7 @@ archify-graft-cli hedef . --ozet
 ## What's New
 
 - **Aim layer (`archify-hedef/1`):** repository boards became machine-readable under a shared schema; when a legacy `feature-list.json` is present the converter takes over and the output says so.
+- **Release evidence (`delta`, `yenilik`):** the architectural and goal difference between two commits is read from Git objects and printed as a JSON evidence packet; secret file names are excluded without being read.
 - **`hedef` command and the `graft_hedef` MCP tool:** the board is readable both from the CLI (`--ozet` / `--json`) and through an agent.
 - **Documentation alignment:** README crate counts matched to the 25 workspace packages; `powershell` fences became `bash`.
 - Detailed release history: this repository has no `CHANGELOG.md` yet; release notes live in commit messages. The board's current state is read with `hedef . --ozet`.
